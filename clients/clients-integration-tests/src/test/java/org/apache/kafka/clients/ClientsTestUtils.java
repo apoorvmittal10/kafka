@@ -70,6 +70,24 @@ public class ClientsTestUtils {
     private static final byte[] COMMITTED_VALUE = "committed".getBytes(StandardCharsets.UTF_8);
     private static final byte[] ABORTED_VALUE = "aborted".getBytes(StandardCharsets.UTF_8);
 
+    // The name of the background thread of the consumers using the consumer group protocol, and
+    // of the share consumers. It does not include the client id.
+    private static final String CONSUMER_BACKGROUND_THREAD = "consumer_background_thread";
+
+    /**
+     * Upper bound for the close of a client which has done no work. It is generous to keep the tests
+     * stable on slow machines, while still being well below the default close timeout of the
+     * consumers (30 seconds) and of the producer and admin client (unbounded).
+     */
+    public static final Duration MAX_IMMEDIATE_CLOSE_DURATION = Duration.ofSeconds(10);
+
+    /**
+     * Timeout to pass to the timed close variants when closing a client which has done no work. It is
+     * larger than {@link #MAX_IMMEDIATE_CLOSE_DURATION} so the close must return because there is
+     * nothing to wait for, not because the timeout expired.
+     */
+    public static final Duration IMMEDIATE_CLOSE_TIMEOUT = Duration.ofSeconds(30);
+
     private ClientsTestUtils() {}
 
     public static <K, V> List<ConsumerRecord<K, V>> consumeRecords(
@@ -384,6 +402,55 @@ public class ClientsTestUtils {
         Header header = record.headers().lastHeader(TRANSACTION_STATUS_HEADER_KEY);
         assertNotNull(header, "Expected transaction status header");
         assertArrayEquals(COMMITTED_VALUE, header.value(), "Expected committed status");
+    }
+
+    /**
+     * Creates a client, closes it straight away, and verifies that the close returned within
+     * {@link #MAX_IMMEDIATE_CLOSE_DURATION} and that the threads of the client are gone. It guards
+     * against regressions like KAFKA-17731, where closing a consumer right after constructing it
+     * made the calling thread wait.
+     *
+     * @param id     The unique id of the case, which must be part of the client id, and of the group id if any,
+     *               so the threads of the client carrying those in their name can be identified. It is also
+     *               used in the failure messages
+     * @param create Creates the client and performs any setup which precedes the close
+     * @param close  Closes the client
+     */
+    public static <C> void assertImmediateClose(
+        String id,
+        Supplier<C> create,
+        java.util.function.Consumer<C> close
+    ) throws InterruptedException {
+        // The consumer background thread is not named after the client, so it is identified as a
+        // thread which did not exist before the client was created.
+        Set<Thread> existingThreads = Set.copyOf(Thread.getAllStackTraces().keySet());
+
+        C client = create.get();
+        long startNs = System.nanoTime();
+        try {
+            close.accept(client);
+        } catch (Throwable t) {
+            throw new AssertionError("Close failed for: " + id, t);
+        }
+        Duration closeDuration = Duration.ofNanos(System.nanoTime() - startNs);
+
+        assertTrue(
+            closeDuration.compareTo(MAX_IMMEDIATE_CLOSE_DURATION) < 0,
+            "Close took " + closeDuration.toMillis() + " ms, expected less than "
+                + MAX_IMMEDIATE_CLOSE_DURATION.toMillis() + " ms, for: " + id
+        );
+
+        Supplier<List<String>> clientThreads = () -> Thread.getAllStackTraces().keySet().stream()
+            .filter(Thread::isAlive)
+            .filter(thread -> thread.getName().contains(id)
+                || (thread.getName().startsWith(CONSUMER_BACKGROUND_THREAD) && !existingThreads.contains(thread)))
+            .map(Thread::getName)
+            .toList();
+        // The close joins the client threads, the wait only covers a thread which is about to terminate.
+        TestUtils.waitForCondition(
+            () -> clientThreads.get().isEmpty(),
+            () -> "Client threads " + clientThreads.get() + " are still alive after close for: " + id
+        );
     }
 
     /**

@@ -49,6 +49,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 
+import static org.apache.kafka.clients.ClientsTestUtils.IMMEDIATE_CLOSE_TIMEOUT;
+import static org.apache.kafka.clients.ClientsTestUtils.assertImmediateClose;
 import static org.apache.kafka.test.TestUtils.assertFutureThrows;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -389,6 +391,30 @@ public class AdminMetadataTest {
                     .values().get(resource).get();
             config.entries().forEach(entry -> assertNull(entry.documentation()));
         }
+    }
+
+    @ClusterTest
+    public void testCloseImmediatelyAfterCreation() throws Exception {
+        testCloseImmediatelyAfterCreation("admin", false);
+    }
+
+    @ClusterTest
+    public void testCloseImmediatelyAfterCreationUsingBootstrapControllers() throws Exception {
+        testCloseImmediatelyAfterCreation("admin-using-bootstrap-controllers", true);
+    }
+
+    private void testCloseImmediatelyAfterCreation(String id, boolean usingBootstrapControllers) throws Exception {
+        // The remaining configs are left to their defaults, in particular enable.metrics.push.
+        assertImmediateClose(
+            id + "-close",
+            () -> clusterInstance.admin(Map.of(AdminClientConfig.CLIENT_ID_CONFIG, "client-" + id + "-close"), usingBootstrapControllers),
+            Admin::close
+        );
+        assertImmediateClose(
+            id + "-close-with-timeout",
+            () -> clusterInstance.admin(Map.of(AdminClientConfig.CLIENT_ID_CONFIG, "client-" + id + "-close-with-timeout"), usingBootstrapControllers),
+            admin -> admin.close(IMMEDIATE_CLOSE_TIMEOUT)
+        );
     }
 
     private Admin createInvalidAdminClient() {

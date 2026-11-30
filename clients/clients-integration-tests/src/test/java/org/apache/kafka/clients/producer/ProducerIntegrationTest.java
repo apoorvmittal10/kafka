@@ -53,6 +53,8 @@ import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.stream.IntStream;
 
+import static org.apache.kafka.clients.ClientsTestUtils.IMMEDIATE_CLOSE_TIMEOUT;
+import static org.apache.kafka.clients.ClientsTestUtils.assertImmediateClose;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -194,6 +196,34 @@ public class ProducerIntegrationTest {
                     .anyMatch(txn -> txn.state() == TransactionState.COMPLETE_COMMIT),
                 "transaction is not in COMPLETE_COMMIT state");
         }
+    }
+
+    @ClusterTest
+    public void testCloseImmediatelyAfterCreation(ClusterInstance cluster) throws Exception {
+        testCloseImmediatelyAfterCreation(cluster, "producer", false);
+    }
+
+    @ClusterTest
+    public void testTransactionalProducerCloseImmediatelyAfterCreation(ClusterInstance cluster) throws Exception {
+        // The transactions are deliberately not initialized before the close.
+        testCloseImmediatelyAfterCreation(cluster, "transactional-producer", true);
+    }
+
+    private void testCloseImmediatelyAfterCreation(ClusterInstance cluster, String id, boolean transactional) throws Exception {
+        testCloseImmediatelyAfterCreation(cluster, id + "-close", transactional, Producer::close);
+        testCloseImmediatelyAfterCreation(cluster, id + "-close-with-timeout", transactional,
+            producer -> producer.close(IMMEDIATE_CLOSE_TIMEOUT));
+    }
+
+    private void testCloseImmediatelyAfterCreation(ClusterInstance cluster,
+                                                   String id,
+                                                   boolean transactional,
+                                                   java.util.function.Consumer<Producer<byte[], byte[]>> close) throws Exception {
+        // The remaining configs are left to their defaults, in particular enable.metrics.push.
+        Map<String, Object> producerConfig = transactional
+            ? Map.of(ProducerConfig.CLIENT_ID_CONFIG, "client-" + id, ProducerConfig.TRANSACTIONAL_ID_CONFIG, "transactional-" + id)
+            : Map.of(ProducerConfig.CLIENT_ID_CONFIG, "client-" + id);
+        assertImmediateClose(id, () -> cluster.<byte[], byte[]>producer(producerConfig), close);
     }
 
     private long nextProducerId(int port) throws IOException {

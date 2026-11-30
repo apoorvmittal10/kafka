@@ -85,6 +85,8 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Stream;
 
+import static org.apache.kafka.clients.ClientsTestUtils.IMMEDIATE_CLOSE_TIMEOUT;
+import static org.apache.kafka.clients.ClientsTestUtils.assertImmediateClose;
 import static org.apache.kafka.test.TestUtils.DEFAULT_MAX_WAIT_MS;
 import static org.apache.kafka.test.TestUtils.waitForCondition;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -126,6 +128,36 @@ public class ShareConsumerTest extends ShareConsumerTestBase {
             // "Consumer is not subscribed to any topics."
             assertThrows(IllegalStateException.class, () -> shareConsumer.poll(Duration.ofMillis(500)));
         }
+    }
+
+    // The cases share one test, and hence one cluster, as the setup of the share consumer tests is slow.
+    @ClusterTest
+    public void testCloseImmediatelyAfterCreation() throws Exception {
+        testCloseImmediately("share-consumer-close", false, ShareConsumer::close);
+        testCloseImmediately("share-consumer-close-with-timeout", false, consumer -> consumer.close(IMMEDIATE_CLOSE_TIMEOUT));
+        testCloseImmediately("share-consumer-after-subscribe-close", true, ShareConsumer::close);
+        testCloseImmediately("share-consumer-after-subscribe-close-with-timeout", true, consumer -> consumer.close(IMMEDIATE_CLOSE_TIMEOUT));
+    }
+
+    private void testCloseImmediately(String id,
+                                      boolean subscribe,
+                                      java.util.function.Consumer<ShareConsumer<byte[], byte[]>> close) throws Exception {
+        // The remaining configs are left to their defaults, in particular enable.metrics.push.
+        Map<String, Object> consumerConfig = Map.of(
+            ConsumerConfig.GROUP_ID_CONFIG, "group-" + id,
+            ConsumerConfig.CLIENT_ID_CONFIG, "client-" + id
+        );
+        assertImmediateClose(
+            id,
+            () -> {
+                ShareConsumer<byte[], byte[]> consumer = cluster.shareConsumer(consumerConfig);
+                if (subscribe) {
+                    consumer.subscribe(Set.of(tp.topic()));
+                }
+                return consumer;
+            },
+            close
+        );
     }
 
     @ClusterTest
